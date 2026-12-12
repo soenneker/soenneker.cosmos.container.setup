@@ -45,5 +45,6 @@
 
     <ItemGroup>
         <PackageReference Include="Soenneker.Cosmos.Database" Version="11.0.2849" />
+        <PackageReference Include="Soenneker.Utils.Retry" Version="11.0.1" />
     </ItemGroup>
 </Project>

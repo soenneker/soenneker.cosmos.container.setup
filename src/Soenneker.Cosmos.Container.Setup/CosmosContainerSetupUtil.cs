@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Azure.Cosmos.Fluent;
 using Microsoft.Extensions.Logging;
-using Kevlar;
+using Soenneker.Utils.Retry;
 using Soenneker.Cosmos.Container.Setup.Abstract;
 using Soenneker.Cosmos.Database.Abstract;
 using Soenneker.Extensions.Task;
@@ -20,31 +20,26 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
 {
     private readonly ILogger<CosmosContainerSetupUtil> _logger;
     private readonly ICosmosDatabaseUtil _cosmosDatabaseUtil;
-    private readonly Shield _retryShield;
+    private readonly RetryPolicy _retryPolicy;
 
     public CosmosContainerSetupUtil(ILogger<CosmosContainerSetupUtil> logger, ICosmosDatabaseUtil cosmosDatabaseUtil)
     {
         _logger = logger;
         _cosmosDatabaseUtil = cosmosDatabaseUtil;
-        _retryShield = Shield.When<CosmosException>(static exception =>
-                                  exception.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
-                                      HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) exception.StatusCode == 449)
-                              .Or<HttpRequestException>()
-                              .Or<TimeoutException>()
-                              .Retry(options =>
-                              {
-                                  options.MaxRetries = 5;
-                                  options.Backoff = Backoff.Custom(static attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt))
-                                      + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 1000)));
-                                  options.OnRetry = retry =>
-                                  {
-                                      _logger.LogWarning(retry.Exception,
-                                          "*** CosmosContainerSetupUtil *** Failed to ensure container ({containerName}), trying again in {delay}s ... count: {retryCount}",
-                                          retry.Context.Properties.GetOrDefault(KevlarKeys.OperationKey, string.Empty), retry.Delay.TotalSeconds,
-                                          retry.AttemptNumber + 1);
-                                      return default;
-                                  };
-                              });
+        _retryPolicy = new RetryPolicy(5, Backoff.Custom(static attempt => TimeSpan.FromSeconds(Math.Pow(2, attempt))
+            + TimeSpan.FromMilliseconds(RandomUtil.Next(0, 1000))))
+        {
+            ShouldRetry = static ex => ex is HttpRequestException or TimeoutException ||
+                ex is CosmosException cosmos && (cosmos.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or
+                    HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) cosmos.StatusCode == 449),
+            OnRetry = retry =>
+            {
+                _logger.LogWarning(retry.Exception,
+                    "*** CosmosContainerSetupUtil *** Failed to ensure container ({containerName}), trying again in {delay}s ... count: {retryCount}",
+                    retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                return default;
+            }
+        };
     }
 
     public async ValueTask<ContainerResponse?> Ensure(string containerName, CancellationToken cancellationToken = default)
@@ -79,23 +74,16 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
 
         // TODO: Build indexing policy here
 
-        ContainerResponse? containerResponse = null;
+        ContainerResponse response = await _retryPolicy.RunAsync(async token =>
+        {
+            ThroughputProperties? containerThroughput = GetContainerThroughput(containerName);
+            return await containerBuilder.CreateIfNotExistsAsync(containerThroughput, token).NoSync();
+        }, cancellationToken, operationKey: containerName).NoSync();
 
-        await _retryShield.ExecuteWithContextAsync(containerName,
-                         static (name, properties) => properties.Set(KevlarKeys.OperationKey, name),
-                         async (_, context) =>
-                         {
-                             ThroughputProperties? containerThroughput = GetContainerThroughput(containerName);
+        if (_logger.IsEnabled(LogLevel.Debug))
+            _logger.LogDebug("Ensured container ({container})", containerName);
 
-                             containerResponse = await containerBuilder.CreateIfNotExistsAsync(containerThroughput, context.CancellationToken)
-                                                                       .NoSync();
-
-                             if (_logger.IsEnabled(LogLevel.Debug))
-                                 _logger.LogDebug("Ensured container ({container})", containerName);
-                         }, cancellationToken)
-                         .NoSync();
-
-        return containerResponse;
+        return response;
     }
 
     private ThroughputProperties? GetContainerThroughput(string containerName)
