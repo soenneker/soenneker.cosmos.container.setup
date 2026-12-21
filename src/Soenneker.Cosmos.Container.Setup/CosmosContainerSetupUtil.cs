@@ -18,6 +18,16 @@ namespace Soenneker.Cosmos.Container.Setup;
 /// <inheritdoc cref="ICosmosContainerSetupUtil"/>
 public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
 {
+    private static readonly Action<ILogger, string, Exception?> _logEnsuring =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Ensuring Cosmos container ({containerName}) exists. If not, creating...",
+            new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string, Exception?> _logEnsured =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Ensured container ({container})",
+            new LogDefineOptions { SkipEnabledCheck = true });
+    private static readonly Action<ILogger, string, Exception?> _logNoThroughput =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Using no throughput settings for Cosmos container ({containerName})",
+            new LogDefineOptions { SkipEnabledCheck = true });
+
     private readonly ILogger<CosmosContainerSetupUtil> _logger;
     private readonly ICosmosDatabaseUtil _cosmosDatabaseUtil;
     private readonly RetryPolicy _retryPolicy;
@@ -68,7 +78,7 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
         // We're going to keep these all as /partitionKey, and then identity what that value means within the C# document
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Ensuring Cosmos container ({containerName}) exists. If not, creating...", containerName);
+            _logEnsuring(_logger, containerName, null);
 
         var containerBuilder = new ContainerBuilder(database, containerName, "/partitionKey");
 
@@ -81,7 +91,7 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
         }, cancellationToken, operationKey: containerName).NoSync();
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Ensured container ({container})", containerName);
+            _logEnsured(_logger, containerName, null);
 
         return response;
     }
@@ -93,7 +103,7 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
         ThroughputProperties? properties = null;
 
         if (_logger.IsEnabled(LogLevel.Debug))
-            _logger.LogDebug("Using no throughput settings for Cosmos container ({containerName})", containerName);
+            _logNoThroughput(_logger, containerName, null);
 
         return properties;
     }
