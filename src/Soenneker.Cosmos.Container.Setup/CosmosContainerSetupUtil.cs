@@ -18,6 +18,10 @@ namespace Soenneker.Cosmos.Container.Setup;
 /// <inheritdoc cref="ICosmosContainerSetupUtil"/>
 public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
 {
+    private static readonly Action<ILogger, string?, double, int, Exception?> _logRetryContainer =
+        LoggerMessage.Define<string?, double, int>(LogLevel.Warning, default,
+            "*** CosmosContainerSetupUtil *** Failed to ensure container ({containerName}), trying again in {delay}s ... count: {retryCount}");
+
     private static readonly Action<ILogger, string, Exception?> _logEnsuring =
         LoggerMessage.Define<string>(LogLevel.Debug, default, "Ensuring Cosmos container ({containerName}) exists. If not, creating...",
             new LogDefineOptions { SkipEnabledCheck = true });
@@ -44,9 +48,7 @@ public sealed class CosmosContainerSetupUtil : ICosmosContainerSetupUtil
                     HttpStatusCode.InternalServerError or HttpStatusCode.ServiceUnavailable || (int) cosmos.StatusCode == 449),
             OnRetry = retry =>
             {
-                _logger.LogWarning(retry.Exception,
-                    "*** CosmosContainerSetupUtil *** Failed to ensure container ({containerName}), trying again in {delay}s ... count: {retryCount}",
-                    retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1);
+                _logRetryContainer(_logger, retry.Context.OperationKey, retry.Delay.TotalSeconds, retry.AttemptNumber + 1, retry.Exception);
                 return default;
             }
         };
